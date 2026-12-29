@@ -1,1 +1,2 @@
 Flask>=3.0
+gtfs-realtime-bindings>=1.0
