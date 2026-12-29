@@ -20,7 +20,7 @@ Working today:
 - Per-route reliability metrics (see definitions below)
 - CLI: `ingest` and `report`
 - Flask API: `/health`, `/api/routes`, `/api/routes/<route>`
-- Unit tests + GitHub Actions CI
+- Unit tests (6 passing locally); GitHub Actions workflow prepared in `.github/workflows/ci.yml`, pending enablement
 
 Not built yet (see Roadmap / Issues):
 
