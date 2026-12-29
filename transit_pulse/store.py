@@ -81,3 +81,70 @@ def fetch_all(conn: sqlite3.Connection, route: str | None = None) -> list[Observ
         )
         for row in rows
     ]
+
+
+# --- Live GTFS-RT predictions -------------------------------------------------
+# One row per (feed, trip, stop, snapshot). Keeping successive snapshots is
+# what makes prediction-drift analysis possible; re-ingesting the same
+# snapshot is a no-op via INSERT OR IGNORE.
+
+LIVE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_predictions (
+    feed TEXT NOT NULL,
+    route TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    stop_id TEXT NOT NULL,
+    predicted_at INTEGER NOT NULL,
+    feed_timestamp INTEGER NOT NULL,
+    PRIMARY KEY (feed, trip_id, stop_id, feed_timestamp)
+);
+CREATE INDEX IF NOT EXISTS idx_live_route ON live_predictions (route);
+"""
+
+
+def _ensure_live(conn: sqlite3.Connection) -> None:
+    conn.executescript(LIVE_SCHEMA)
+
+
+def store_live(conn: sqlite3.Connection, predictions: list) -> int:
+    _ensure_live(conn)
+    before = conn.total_changes
+    conn.executemany(
+        "INSERT OR IGNORE INTO live_predictions "
+        "(feed, route, trip_id, stop_id, predicted_at, feed_timestamp) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (p.feed, p.route, p.trip_id, p.stop_id, p.predicted_at, p.feed_timestamp)
+            for p in predictions
+        ],
+    )
+    conn.commit()
+    return conn.total_changes - before
+
+
+def fetch_latest_live(conn: sqlite3.Connection) -> list:
+    """Predictions from the newest snapshot of each feed."""
+    from .gtfs_rt import LivePrediction
+
+    _ensure_live(conn)
+    rows = conn.execute(
+        """
+        SELECT feed, route, trip_id, stop_id, predicted_at, feed_timestamp
+        FROM live_predictions
+        WHERE (feed, feed_timestamp) IN (
+            SELECT feed, MAX(feed_timestamp) FROM live_predictions GROUP BY feed
+        )
+        """
+    ).fetchall()
+    return [LivePrediction(*row) for row in rows]
+
+
+def fetch_all_live(conn: sqlite3.Connection) -> list:
+    from .gtfs_rt import LivePrediction
+
+    _ensure_live(conn)
+    rows = conn.execute(
+        "SELECT feed, route, trip_id, stop_id, predicted_at, feed_timestamp "
+        "FROM live_predictions ORDER BY feed_timestamp"
+    ).fetchall()
+    return [LivePrediction(*row) for row in rows]
