@@ -72,3 +72,72 @@ def summarize(observations: list[Observation]) -> list[dict]:
         by_route[obs.route].append(obs)
     summaries = [summarize_route(route, group) for route, group in by_route.items()]
     return sorted(summaries, key=lambda s: s["on_time_pct"])
+
+
+# --- Live-feed metrics --------------------------------------------------------
+# NYCT GTFS-RT gives predicted arrival times, not delays, so live metrics are
+# about service regularity: how evenly predicted arrivals are spaced
+# (headway CV) and how much predictions drift between snapshots.
+
+
+def summarize_live(predictions: list) -> list[dict]:
+    """Per-route live summary from the latest snapshot predictions."""
+    by_route: dict[str, list] = defaultdict(list)
+    for pred in predictions:
+        by_route[pred.route].append(pred)
+
+    summaries = []
+    for route, group in by_route.items():
+        feed_ts = max(p.feed_timestamp for p in group)
+        future = [p for p in group if p.predicted_at >= feed_ts]
+        by_stop: dict[str, list[int]] = defaultdict(list)
+        for pred in future:
+            by_stop[pred.stop_id].append(pred.predicted_at)
+        gaps: list[float] = []
+        for times in by_stop.values():
+            ordered = sorted(times)
+            gaps.extend(float(b - a) for a, b in zip(ordered, ordered[1:]) if b > a)
+        headway_cv = None
+        mean_headway = None
+        if len(gaps) >= 2 and statistics.mean(gaps) > 0:
+            mean_headway = round(statistics.mean(gaps))
+            headway_cv = round(statistics.pstdev(gaps) / statistics.mean(gaps), 3)
+        summaries.append(
+            {
+                "route": route,
+                "active_trips": len({p.trip_id for p in group}),
+                "predicted_arrivals": len(future),
+                "mean_headway_seconds": mean_headway,
+                "headway_cv": headway_cv,
+                "feed_timestamp": feed_ts,
+            }
+        )
+    return sorted(summaries, key=lambda s: s["route"])
+
+
+def prediction_drift(predictions: list) -> dict:
+    """How much predicted arrivals move between successive snapshots.
+
+    For each (trip, stop) seen in 2+ snapshots, drift is the absolute change
+    in predicted arrival between consecutive snapshots. Lower is a more
+    trustworthy feed. Returns counts so a single-snapshot database reports
+    honestly that drift is not measurable yet.
+    """
+    by_key: dict[tuple[str, str], list] = defaultdict(list)
+    for pred in predictions:
+        by_key[(pred.trip_id, pred.stop_id)].append(pred)
+    changes: list[float] = []
+    for group in by_key.values():
+        ordered = sorted(group, key=lambda p: p.feed_timestamp)
+        changes.extend(
+            abs(float(b.predicted_at - a.predicted_at))
+            for a, b in zip(ordered, ordered[1:])
+            if b.feed_timestamp > a.feed_timestamp
+        )
+    if not changes:
+        return {"comparisons": 0, "mean_abs_drift_seconds": None, "p95_abs_drift_seconds": None}
+    return {
+        "comparisons": len(changes),
+        "mean_abs_drift_seconds": round(statistics.mean(changes), 1),
+        "p95_abs_drift_seconds": percentile(changes, 95),
+    }
