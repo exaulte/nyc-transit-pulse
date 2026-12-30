@@ -1,4 +1,12 @@
-"""Flask API + dashboard over stored observations and live predictions."""
+"""Flask API + dashboard over stored observations and live predictions.
+
+Storage resolution, in order: an explicit ``db_path`` argument, an explicit
+``database_url`` argument, the ``DATABASE_URL`` environment variable
+(PostgreSQL, e.g. Neon in production), then a local SQLite file. When no
+stored live snapshot exists — or storage is unreachable — /api/live falls
+back to fetching the MTA feeds on demand (stateless mode) and reports drift
+honestly as zero comparisons.
+"""
 
 from __future__ import annotations
 
@@ -11,12 +19,25 @@ from flask import Flask, jsonify
 from . import metrics, store
 from .dashboard import DASHBOARD_HTML
 
+# Drift compares successive snapshots; a 2-hour window covers several
+# 30-minute ingestion cycles without hauling days of rows per request.
+DRIFT_WINDOW_SECONDS = int(os.environ.get("DRIFT_WINDOW_SECONDS", 2 * 3600))
 
-def create_app(db_path: str | None = None) -> Flask:
+
+def create_app(
+    db_path: str | None = None, database_url: str | None = None
+) -> Flask:
     app = Flask(__name__)
     # On Vercel the project filesystem is read-only; /tmp is the writable area.
     default_db = "/tmp/transit.db" if os.environ.get("VERCEL") else "transit.db"
     app.config["DB_PATH"] = db_path or os.environ.get("TRANSIT_DB", default_db)
+    # An explicit db_path (tests, local dev) wins over any DATABASE_URL.
+    app.config["DATABASE_URL"] = (
+        None if db_path else (database_url or store.database_url_from_env())
+    )
+
+    def connect() -> store.Store:
+        return store.connect(app.config["DATABASE_URL"] or app.config["DB_PATH"])
 
     @app.get("/")
     def dashboard():
@@ -28,11 +49,17 @@ def create_app(db_path: str | None = None) -> Flask:
 
     @app.get("/api/routes")
     def routes():
-        conn = store.connect(app.config["DB_PATH"])
-        observations = store.fetch_all(conn)
+        observations = []
+        try:
+            with connect() as conn:
+                observations = store.fetch_all(conn)
+        except Exception:
+            observations = []  # fall through to the bundled sample below
         if not observations:
-            # Stateless deployments (e.g. Vercel) have no pre-ingested DB:
-            # compute the sample metrics straight from the bundled CSV.
+            # Stateless deployments (e.g. Vercel without a database) have no
+            # pre-ingested observations: compute the sample metrics straight
+            # from the bundled CSV. This is synthetic sample data, labeled
+            # as such on the dashboard.
             from .ingest import parse_csv
 
             sample = Path(__file__).resolve().parent.parent / "data" / "sample_trips.csv"
@@ -42,21 +69,38 @@ def create_app(db_path: str | None = None) -> Flask:
 
     @app.get("/api/routes/<route>")
     def route_detail(route: str):
-        conn = store.connect(app.config["DB_PATH"])
-        observations = store.fetch_all(conn, route=route)
+        try:
+            with connect() as conn:
+                observations = store.fetch_all(conn, route=route)
+        except Exception:
+            observations = []
         if not observations:
             return jsonify(error=f"no observations for route {route}"), 404
         return jsonify(metrics.summarize_route(route, observations))
 
     @app.get("/api/live")
     def live():
-        conn = store.connect(app.config["DB_PATH"])
-        latest = store.fetch_latest_live(conn)
-        drift = metrics.prediction_drift(store.fetch_all_live(conn))
+        latest: list = []
+        drift = {"comparisons": 0, "mean_abs_drift_seconds": None,
+                 "p95_abs_drift_seconds": None}
+        stored = False
+        try:
+            with connect() as conn:
+                latest = store.fetch_latest_live(conn)
+                if latest:
+                    stored = True
+                    since = (
+                        max(p.feed_timestamp for p in latest) - DRIFT_WINDOW_SECONDS
+                    )
+                    drift = metrics.prediction_drift(
+                        store.fetch_all_live(conn, since=since)
+                    )
+        except Exception:
+            latest = []  # storage unreachable: use the stateless fallback
         if not latest:
             # Stateless mode: fetch the feeds on demand instead of reading a
-            # pre-ingested snapshot. Drift needs stored snapshots, so it
-            # honestly reports zero comparisons here.
+            # stored snapshot. Drift needs stored snapshots, so it honestly
+            # reports zero comparisons here.
             from .gtfs_rt import FEEDS, fetch_feed, parse_feed
 
             def _one(name: str):
@@ -71,6 +115,7 @@ def create_app(db_path: str | None = None) -> Flask:
         return jsonify(
             {
                 "source": "live MTA GTFS-realtime (predicted arrivals; feed carries no delay field)",
+                "storage": "stored snapshots" if stored else "stateless on-demand fetch",
                 "latest_feed_timestamp": max(
                     (p.feed_timestamp for p in latest), default=None
                 ),

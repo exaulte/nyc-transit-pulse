@@ -3,9 +3,9 @@
 **Live demo:** https://nyc-transit-pulse-mocha.vercel.app
 
 A transit reliability analytics project: ingest trip observations, validate them,
-store them in SQLite, and compute per-route reliability metrics (on-time %,
-median and p95 delay, headway regularity, incident rate) behind a small
-Flask API and CLI.
+store them in SQLite (local) or PostgreSQL (production), and compute per-route
+reliability metrics (on-time %, median and p95 delay, headway regularity,
+incident rate) behind a small Flask API and CLI.
 
 Built to practice the data work behind transit operations — data quality,
 metric definitions, and honest reporting of tail delays (p95), not just averages.
@@ -26,13 +26,16 @@ Working today:
   separately and never mixed.
 - CSV ingestion with row-level validation and a rejection report
   (bad timestamps, missing fields, duplicate trip/stop observations)
-- SQLite storage with upserts, so re-ingesting a file is idempotent
+- SQLite storage with upserts, so re-ingesting a file is idempotent;
+  PostgreSQL storage (via `DATABASE_URL`) behind the same interface —
+  see "Production architecture" below
 - Per-route reliability metrics (see definitions below)
 - CLI: `ingest`, `report`, `ingest-live`, `report-live`
 - Flask API: `/health`, `/api/routes`, `/api/routes/<route>`, `/api/live`
-- Unit tests (10 passing, including a synthetic protobuf fixture so tests
-  never depend on the live feed); GitHub Actions workflow prepared in
-  `.github/workflows/ci.yml`, pending enablement
+- Unit tests (20 passing, including a synthetic protobuf fixture so tests
+  never depend on the live feed, and fake-connection tests for the Postgres
+  SQL paths); GitHub Actions workflows prepared in `.github/workflows/`
+  (`ci.yml`, `ingest.yml`), pending enablement
 
 An honest limitation: NYCT trip updates publish *predicted* arrival times but
 do not populate the GTFS-RT `delay` field or carry scheduled times, so live
@@ -43,11 +46,18 @@ to recover true delay is the next roadmap item. The bundled
 `data/sample_trips.csv` remains a small **synthetic** sample for the
 delay-metric pipeline, not real MTA data.
 
+In progress:
+
+- PostgreSQL (Neon) storage + GitHub Actions scheduled ingestion: the free
+  Neon database is provisioned through Vercel Storage and connected to the
+  demo (`DATABASE_URL` set for Production/Preview); drift/history go live
+  once the scheduled ingestion workflow is enabled with its
+  `DATABASE_URL` GitHub Actions secret
+
 Not built yet (see Roadmap / Issues):
 
 - Static GTFS schedule join for true live delay / on-time %
 - Next.js dashboard (v0.2 dashboard is a dependency-free Flask page)
-- PostgreSQL storage and scheduled ingestion
 - Delay anomaly detection
 
 ## Quickstart
@@ -68,6 +78,59 @@ python -m transit_pulse report-live --db transit.db
 TRANSIT_DB=transit.db FLASK_APP=transit_pulse.app flask run
 curl localhost:5000/api/live
 ```
+
+## Production architecture (free tier)
+
+The deployed demo runs stateless on Vercel today: `/api/live` fetches the MTA
+feeds on demand, so prediction drift honestly reports zero comparisons —
+there are no stored snapshots to compare. The design to fix that, at $0:
+
+- **Vercel** serves the dashboard/API. When `DATABASE_URL` is set, `/api/live`
+  reads the latest stored snapshot plus drift over a recent window from
+  Postgres; the on-demand fetch remains as a fallback if no snapshot is
+  stored or the database is unreachable.
+- **Neon Postgres** (free tier) stores successive live snapshots — one row
+  per (feed, trip, stop, snapshot) — so drift and short history become real
+  numbers once snapshots accumulate.
+- **GitHub Actions** (`.github/workflows/ingest.yml`) runs
+  `python -m transit_pulse ingest-live` every 30 minutes, writing snapshots
+  to Neon. Each run also prunes snapshots older than the retention window.
+
+Local development is unchanged: with no `DATABASE_URL`, everything uses a
+local SQLite file (`--db` forces SQLite even when `DATABASE_URL` is set).
+
+### Setup (once Neon is provisioned)
+
+1. Create a free Neon project/database and copy its connection string
+   (use the pooled connection string; keep `sslmode=require`).
+2. Add it as `DATABASE_URL` in **two** places — never commit it to the repo:
+   - Vercel project → Settings → Environment Variables → `DATABASE_URL`
+   - GitHub repo → Settings → Secrets and variables → Actions →
+     `DATABASE_URL`
+3. Enable `.github/workflows/ingest.yml` in the repo (and `ci.yml`).
+4. Trigger the ingest workflow once manually (workflow_dispatch), then check
+   `/api/live` on the demo: `"storage": "stored snapshots"`, and drift
+   comparisons become non-zero from the second snapshot onward.
+
+### Retention math
+
+A full snapshot is up to ~18k rows (18,263 predicted arrivals observed
+2026-12-30). At a 30-minute interval that's ~877k rows/day. Measured
+storage is ~128 bytes/row in SQLite including indexes; Postgres will be
+somewhat more, so budget ~150–220 bytes/row:
+
+| Retention | Rows (worst case) | Est. storage |
+| --- | --- | --- |
+| 1 day | ~0.88M | ~0.13–0.19 GB |
+| **3 days (default)** | **~2.6M** | **~0.4–0.6 GB** |
+| 7 days | ~6.1M | ~0.9–1.3 GB |
+
+The default retention is therefore **3 days** (`LIVE_RETENTION_DAYS` env var
+or `ingest-live --retention-days`; `0` disables pruning) — 7 days would risk
+exceeding a free-tier Postgres storage quota at peak snapshot size. Drift
+only needs successive snapshots, so 3 days is plenty for the demo; watch
+actual Neon usage after provisioning and shorten to 1–2 days if snapshots
+run larger than estimated.
 
 ## Input format
 
@@ -98,7 +161,7 @@ Delay is derived as `actual_at - scheduled_at`, never trusted from input.
 transit_pulse/
   ingest.py    CSV parsing + validation
   gtfs_rt.py   Live MTA GTFS-realtime fetch + protobuf parsing
-  store.py     SQLite storage (idempotent upserts, live snapshots)
+  store.py     SQLite/PostgreSQL storage (idempotent upserts, live snapshots, retention pruning)
   metrics.py   Reliability + live regularity metrics (pure functions)
   cli.py       ingest / report / ingest-live / report-live commands
   app.py       Flask API
@@ -119,9 +182,10 @@ pytest
 1. ~~Ingest live MTA GTFS-realtime trip updates~~ ✅ v0.2 (service alerts still to do)
 2. Join live predictions against the static GTFS schedule for true delay / on-time %
 3. Move storage to PostgreSQL; scheduled ingestion with run logs
+   (Neon provisioned via Vercel Storage; scheduled workflow enablement pending)
 4. Next.js dashboard: route scorecards, delay distributions, incident breakdown
 5. Anomaly detection: flag routes whose p95 delay breaks from their baseline
-6. Deploy API + dashboard (Vercel / Fly.io) with a public demo link
+6. ~~Deploy API + dashboard with a public demo link~~ ✅ Vercel (see top)
 
 ## Why this project
 
