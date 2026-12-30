@@ -49,7 +49,7 @@ def test_summarize_sorts_worst_route_first():
     assert [s["route"] for s in summarize(observations)] == ["B", "A"]
 
 
-def test_live_summary_scoped_to_manhattan_and_bronx_routes():
+def test_live_summary_scoped_to_daniels_routes():
     def pred(route):
         return SimpleNamespace(
             route=route, trip_id=f"{route}-1", stop_id="S1",
@@ -57,6 +57,7 @@ def test_live_summary_scoped_to_manhattan_and_bronx_routes():
         )
 
     routes = [s["route"] for s in summarize_live(
-        [pred(r) for r in ("1", "4", "A", "F", "SI", "G", "FS", "H")]
+        [pred(r) for r in ("A", "B", "C", "D", "4", "5", "6", "N", "Q",
+                           "1", "F", "SI", "G")]
     )]
-    assert routes == ["1", "4", "A", "F"]
+    assert routes == ["4", "5", "6", "A", "B", "C", "D", "N", "Q"]

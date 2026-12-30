@@ -79,13 +79,10 @@ def summarize(observations: list[Observation]) -> list[dict]:
 # about service regularity: how evenly predicted arrivals are spaced
 # (headway CV) and how much predictions drift between snapshots.
 
-# Dashboard scope: routes serving Manhattan or the Bronx. Ingestion still
-# stores every feed; this only filters what the live summary shows, so
-# Staten Island Railway (SI), the G (Brooklyn-Queens), and the Brooklyn /
-# Rockaway shuttles (FS, FX, H, SS) stay out of the table.
-DISPLAY_ROUTES = frozenset(
-    "1 2 3 4 5 6 6X 7 7X A B C D E F J L M N Q R W Z GS".split()
-)
+# Dashboard scope, per Daniel: A, B, C, D, 4, 5, 6, N, Q (M86+ bus is a
+# separate feed, tracked separately). Ingestion still stores every feed;
+# this only filters what the live summary shows.
+DISPLAY_ROUTES = frozenset("A B C D 4 5 6 N Q".split())
 
 
 def summarize_live(predictions: list) -> list[dict]:
