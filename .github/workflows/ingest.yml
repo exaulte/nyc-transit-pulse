@@ -1,0 +1,37 @@
+name: Ingest live MTA feeds
+
+# Scheduled ingestion into Neon Postgres (issue #2). Every 30 minutes keeps
+# successive snapshots close enough for prediction-drift analysis while
+# staying well inside free-tier Actions minutes and Neon storage (with the
+# built-in 3-day retention pruning in the ingest command).
+# Note: GitHub may delay scheduled runs under load, and disables schedules
+# in public repos after 60 days without repository activity.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ingest-live
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Ingest live snapshot into Postgres
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MTA_BUS_API_KEY: ${{ secrets.MTA_BUS_API_KEY }}
+        run: python -m transit_pulse ingest-live
