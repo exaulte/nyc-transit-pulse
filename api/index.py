@@ -2,6 +2,7 @@
 
 import os
 import sys
+from urllib.parse import parse_qsl, urlencode
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -19,6 +20,16 @@ class _StripEntrypointPrefix:
         self.wsgi_app = wsgi_app
 
     def __call__(self, environ, start_response):
+        # The vercel.json rewrite carries the original path in __path,
+        # because the rewrite itself replaces PATH_INFO with this file.
+        query = parse_qsl(environ.get("QUERY_STRING", ""), keep_blank_values=True)
+        carried = [value for key, value in query if key == "__path"]
+        if carried:
+            environ["PATH_INFO"] = "/" + carried[0].lstrip("/")
+            environ["QUERY_STRING"] = urlencode(
+                [(key, value) for key, value in query if key != "__path"]
+            )
+            return self.wsgi_app(environ, start_response)
         path = environ.get("PATH_INFO", "")
         for prefix in ("/api/index.py", "/api/index"):
             if path == prefix:
