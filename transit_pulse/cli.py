@@ -51,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
         "--feed",
         action="append",
         dest="feeds",
-        help="Feed name (repeatable): numbered, ace, bdfm, g, jz, l, nqrw, si. Default: all.",
+        help="Feed name (repeatable): numbered, ace, bdfm, g, jz, l, nqrw, si, "
+        "bus. Default: all subway feeds, plus bus when MTA_BUS_API_KEY is set.",
     )
     live_parser.add_argument(
         "--retention-days",
@@ -77,25 +78,58 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "ingest-live":
-        from .gtfs_rt import FEEDS, ingest_live
+        from .gtfs_rt import (
+            BUS_FEED_NAME,
+            FEEDS,
+            bus_api_key_from_env,
+            ingest_bus,
+            ingest_live,
+        )
 
-        unknown = [name for name in (args.feeds or []) if name not in FEEDS]
+        valid = [*FEEDS, BUS_FEED_NAME]
+        unknown = [name for name in (args.feeds or []) if name not in valid]
         if unknown:
-            print(f"Unknown feed(s): {', '.join(unknown)}. Valid: {', '.join(FEEDS)}", file=sys.stderr)
+            print(f"Unknown feed(s): {', '.join(unknown)}. Valid: {', '.join(valid)}", file=sys.stderr)
             return 2
+        want_bus = args.feeds is None or BUS_FEED_NAME in args.feeds
+        if want_bus and args.feeds and not bus_api_key_from_env():
+            print(
+                "bus feed requested but MTA_BUS_API_KEY is not set "
+                "(free key: register.developer.obanyc.com)",
+                file=sys.stderr,
+            )
+            return 2
+        subway_feeds = [f for f in (args.feeds or []) if f != BUS_FEED_NAME]
         with _connect(args) as conn:
             print(f"Storage backend: {conn.dialect}")
             total_new = 0
-            for feed_name, predictions in ingest_live(args.feeds).items():
+            snapshots = ingest_live(subway_feeds or None) if subway_feeds or not args.feeds else {}
+            for feed_name, predictions in snapshots.items():
                 new_rows = store.store_live(conn, predictions)
                 total_new += new_rows
                 routes = sorted({p.route for p in predictions})
                 print(f"{feed_name}: {len(predictions)} predictions ({new_rows} new), routes {' '.join(routes)}")
+            if want_bus:
+                if not bus_api_key_from_env():
+                    print("bus: not configured (MTA_BUS_API_KEY unset), skipped")
+                else:
+                    try:
+                        predictions = ingest_bus()
+                    except Exception:
+                        # Never print the exception: it must not carry the key.
+                        print("bus: feed request failed, skipped", file=sys.stderr)
+                    else:
+                        new_rows = store.store_live(conn, predictions)
+                        total_new += new_rows
+                        routes = sorted({p.route for p in predictions})
+                        print(f"bus: {len(predictions)} predictions ({new_rows} new), routes {' '.join(routes)}")
             pruned = store.prune_live(conn, retention_days=args.retention_days)
         print(f"Stored {total_new} new live predictions; pruned {pruned} expired rows.")
         return 0
 
     if args.command == "report-live":
+        from .gtfs_rt import BUS_FEED_NAME, bus_api_key_from_env, bus_feed_status
+
         with _connect(args) as conn:
             latest = store.fetch_latest_live(conn)
             if not latest:
@@ -105,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
             drift = metrics.prediction_drift(store.fetch_all_live(conn, since=since))
         print(json.dumps(
             {
+                "bus_feed": bus_feed_status(
+                    has_bus_rows=any(p.feed == BUS_FEED_NAME for p in latest),
+                    key_configured=bus_api_key_from_env() is not None,
+                ),
                 "routes": metrics.summarize_live(latest),
                 "prediction_drift": drift,
             },

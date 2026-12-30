@@ -64,9 +64,12 @@ fetch("/api/live").then(r => r.json()).then(data => {
     body.innerHTML = '<tr><td colspan="5">No live data</td></tr>';
     return;
   }
-  meta.textContent = "Latest feed snapshot: " + new Date(data.latest_feed_timestamp * 1000).toLocaleString();
+  meta.textContent = "Latest feed snapshot: " + new Date(data.latest_feed_timestamp * 1000).toLocaleString()
+    + (data.bus_feed === "not configured"
+        ? " · Bus routes (M86+, Bx12, Bx12+, Bx9, Bx22, Bx36) awaiting an MTA Bus Time API key."
+        : data.bus_feed && data.bus_feed !== "live" ? ` · Bus feed: ${data.bus_feed}.` : "");
   body.innerHTML = data.routes.map(r => `<tr>
-    <td><strong>${r.route}</strong></td><td>${r.active_trips}</td>
+    <td><strong>${r.route}</strong>${r.mode === "bus" ? ' <span class="note">bus</span>' : ""}</td><td>${r.active_trips}</td>
     <td>${r.predicted_arrivals}</td><td>${fmtMin(r.mean_headway_seconds)}</td>
     <td>${r.headway_cv ?? "—"}</td></tr>`).join("");
   const d = data.prediction_drift;

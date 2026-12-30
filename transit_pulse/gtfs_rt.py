@@ -10,12 +10,21 @@ scheduled time. So live data alone cannot produce on-time % — that needs a
 join against the static GTFS schedule (tracked as a roadmap issue). What the
 live feed does support directly: active trips per route, predicted-arrival
 headway regularity, and prediction drift across successive snapshots.
+
+Bus realtime is a separate MTA system (Bus Time): GTFS-RT trip updates at
+gtfsrt.prod.obanyc.com, gated on a free developer API key
+(``MTA_BUS_API_KEY``, register at register.developer.obanyc.com). Without a
+key the bus routes simply don't appear; nothing else changes. The key is
+only ever read from the environment and is never logged or returned.
 """
 
 from __future__ import annotations
 
+import os
+import re
+import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from google.transit import gtfs_realtime_pb2
 
@@ -88,3 +97,102 @@ def ingest_live(feed_names: list[str] | None = None) -> dict[str, list[LivePredi
     """Fetch and parse the named feeds (default: all subway feeds)."""
     names = feed_names or list(FEEDS)
     return {name: parse_feed(fetch_feed(name), name) for name in names}
+
+
+# --- Bus (MTA Bus Time) -------------------------------------------------------
+# Only Daniel's six bus routes are kept: the full citywide bus feed would
+# dwarf the subway snapshot and blow the free-tier storage budget, and the
+# dashboard only displays these routes anyway.
+
+BUS_FEED_NAME = "bus"
+BUS_TRIP_UPDATES_URL = "https://gtfsrt.prod.obanyc.com/tripUpdates"
+BUS_ROUTES = ("M86+", "Bx12", "Bx12+", "Bx9", "Bx22", "Bx36")
+
+
+def bus_api_key_from_env() -> str | None:
+    key = os.environ.get("MTA_BUS_API_KEY", "").strip()
+    return key or None
+
+
+def normalize_bus_route(route_id: str) -> str | None:
+    """Map a bus GTFS-RT route_id to its display name, or None if not ours.
+
+    Exact route_id spellings still need verifying against the real feed
+    once a Bus Time key exists, so this is deliberately tolerant: agency
+    prefixes (``MTA NYCT_BX12``), case, separators, and SBS spellings
+    (``Bx12+``, ``BX12-SBS``, ``BX12_SBS``) all normalize. SBS variants map
+    to the ``+`` display route; plain ``Bx12`` stays ``Bx12`` (they are
+    distinct services). ``M86`` without a suffix maps to ``M86+`` because
+    the M86 only runs as Select Bus Service.
+    """
+    if not route_id:
+        return None
+    core = route_id.strip().upper()
+    # Agency-prefixed ids look like "MTA NYCT_BX12-SBS": keep the segment
+    # after the last underscore when it looks like a route.
+    if "_" in core:
+        tail = core.rsplit("_", 1)[-1]
+        if re.match(r"^(M86|BX\d+)", tail):
+            core = tail
+    core = re.sub(r"[\s_-]+", "", core)  # BX12-SBS / BX12 SBS -> BX12SBS
+    match = re.fullmatch(r"(M86|BX12|BX9|BX22|BX36)(\+|SBS)?", core)
+    if not match:
+        return None
+    base, sbs = match.groups()
+    if base == "M86":
+        return "M86+"
+    if base == "BX12":
+        return "Bx12+" if sbs else "Bx12"
+    if sbs:
+        return None  # no SBS variant of Bx9/Bx22/Bx36; don't guess
+    return "Bx" + base[2:]
+
+
+def fetch_bus_feed(api_key: str | None = None, timeout: int = 30) -> bytes:
+    """Fetch the bus trip-updates protobuf. The key never appears in errors."""
+    key = api_key or bus_api_key_from_env()
+    if not key:
+        raise ValueError("MTA_BUS_API_KEY is not set")
+    url = f"{BUS_TRIP_UPDATES_URL}?{urllib.parse.urlencode({'key': key})}"
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "nyc-transit-pulse/0.2 (+https://github.com/exaulte/nyc-transit-pulse)"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except Exception:
+        pass
+    # Raised outside the except block so no exception context survives:
+    # urllib errors carry the request URL, which contains the API key.
+    raise RuntimeError("MTA bus feed request failed")
+
+
+def parse_bus_feed(data: bytes) -> list[LivePrediction]:
+    """Parse bus trip updates, keeping only the six dashboard bus routes."""
+    predictions = []
+    for pred in parse_feed(data, BUS_FEED_NAME):
+        route = normalize_bus_route(pred.route)
+        if route is not None:
+            predictions.append(replace(pred, route=route))
+    return predictions
+
+
+def ingest_bus(api_key: str | None = None, timeout: int = 30) -> list[LivePrediction]:
+    """Fetch + parse the bus snapshot. Returns [] when no key is configured."""
+    if not (api_key or bus_api_key_from_env()):
+        return []
+    return parse_bus_feed(fetch_bus_feed(api_key, timeout=timeout))
+
+
+def bus_feed_status(
+    *, has_bus_rows: bool, key_configured: bool, fetch_failed: bool = False
+) -> str:
+    """Honest bus-feed state for API/CLI reporting."""
+    if has_bus_rows:
+        return "live"
+    if fetch_failed:
+        return "unavailable"
+    if key_configured:
+        return "configured, awaiting first bus snapshot"
+    return "not configured"

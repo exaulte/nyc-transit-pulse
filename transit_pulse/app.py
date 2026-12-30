@@ -80,6 +80,16 @@ def create_app(
 
     @app.get("/api/live")
     def live():
+        from .gtfs_rt import (
+            BUS_FEED_NAME,
+            FEEDS,
+            bus_api_key_from_env,
+            bus_feed_status,
+            fetch_feed,
+            ingest_bus,
+            parse_feed,
+        )
+
         latest: list = []
         drift = {"comparisons": 0, "mean_abs_drift_seconds": None,
                  "p95_abs_drift_seconds": None}
@@ -101,8 +111,6 @@ def create_app(
             # Stateless mode: fetch the feeds on demand instead of reading a
             # stored snapshot. Drift needs stored snapshots, so it honestly
             # reports zero comparisons here.
-            from .gtfs_rt import FEEDS, fetch_feed, parse_feed
-
             def _one(name: str):
                 try:
                     return parse_feed(fetch_feed(name, timeout=10), name)
@@ -112,10 +120,26 @@ def create_app(
             with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
                 for predictions in pool.map(_one, FEEDS):
                     latest.extend(predictions)
+        # Bus is a separate keyed feed: merge an on-demand bus snapshot when
+        # no stored bus rows exist yet (stateless mode, or before the first
+        # scheduled bus ingestion). Without a key it stays absent, honestly
+        # reported via bus_feed; a bus fetch failure never breaks subway.
+        bus_fetch_failed = False
+        if not any(p.feed == BUS_FEED_NAME for p in latest):
+            if bus_api_key_from_env():
+                try:
+                    latest.extend(ingest_bus(timeout=10))
+                except Exception:
+                    bus_fetch_failed = True
         return jsonify(
             {
                 "source": "live MTA GTFS-realtime (predicted arrivals; feed carries no delay field)",
                 "storage": "stored snapshots" if stored else "stateless on-demand fetch",
+                "bus_feed": bus_feed_status(
+                    has_bus_rows=any(p.feed == BUS_FEED_NAME for p in latest),
+                    key_configured=bus_api_key_from_env() is not None,
+                    fetch_failed=bus_fetch_failed,
+                ),
                 "latest_feed_timestamp": max(
                     (p.feed_timestamp for p in latest), default=None
                 ),

@@ -58,6 +58,8 @@ def test_live_summary_scoped_to_daniels_routes():
 
     routes = [s["route"] for s in summarize_live(
         [pred(r) for r in ("A", "B", "C", "D", "4", "5", "6", "N", "Q",
-                           "1", "F", "SI", "G")]
+                           "M86+", "Bx12", "Bx12+", "Bx9", "Bx22", "Bx36",
+                           "1", "F", "SI", "G", "M15+")]
     )]
-    assert routes == ["4", "5", "6", "A", "B", "C", "D", "N", "Q"]
+    assert routes == ["A", "B", "C", "D", "4", "5", "6", "N", "Q",
+                      "M86+", "Bx12", "Bx12+", "Bx9", "Bx22", "Bx36"]

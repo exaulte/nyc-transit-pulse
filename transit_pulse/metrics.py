@@ -79,10 +79,15 @@ def summarize(observations: list[Observation]) -> list[dict]:
 # about service regularity: how evenly predicted arrivals are spaced
 # (headway CV) and how much predictions drift between snapshots.
 
-# Dashboard scope, per Daniel: A, B, C, D, 4, 5, 6, N, Q (M86+ bus is a
-# separate feed, tracked separately). Ingestion still stores every feed;
-# this only filters what the live summary shows.
-DISPLAY_ROUTES = frozenset("A B C D 4 5 6 N Q".split())
+# Dashboard scope, per Daniel: subway A, B, C, D, 4, 5, 6, N, Q plus bus
+# M86+, Bx12, Bx12+, Bx9, Bx22, Bx36. Subway ingestion still stores every
+# feed; bus ingestion keeps only these six routes (see gtfs_rt.BUS_ROUTES,
+# kept in sync by test). This filters what the live summary shows, in
+# Daniel's order.
+SUBWAY_DISPLAY_ROUTES = ("A", "B", "C", "D", "4", "5", "6", "N", "Q")
+BUS_DISPLAY_ROUTES = ("M86+", "Bx12", "Bx12+", "Bx9", "Bx22", "Bx36")
+DISPLAY_ROUTE_ORDER = SUBWAY_DISPLAY_ROUTES + BUS_DISPLAY_ROUTES
+DISPLAY_ROUTES = frozenset(DISPLAY_ROUTE_ORDER)
 
 
 def summarize_live(predictions: list) -> list[dict]:
@@ -111,6 +116,7 @@ def summarize_live(predictions: list) -> list[dict]:
         summaries.append(
             {
                 "route": route,
+                "mode": "bus" if route in BUS_DISPLAY_ROUTES else "subway",
                 "active_trips": len({p.trip_id for p in group}),
                 "predicted_arrivals": len(future),
                 "mean_headway_seconds": mean_headway,
@@ -118,7 +124,8 @@ def summarize_live(predictions: list) -> list[dict]:
                 "feed_timestamp": feed_ts,
             }
         )
-    return sorted(summaries, key=lambda s: s["route"])
+    order = {route: i for i, route in enumerate(DISPLAY_ROUTE_ORDER)}
+    return sorted(summaries, key=lambda s: order[s["route"]])
 
 
 def prediction_drift(predictions: list) -> dict:

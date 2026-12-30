@@ -20,10 +20,22 @@ Working today:
   no API key required): `python -m transit_pulse ingest-live` stores a snapshot
   of predicted arrivals per route/trip/stop. Verified end-to-end 2026-12-29:
   5,609 predictions across 22 routes in one snapshot.
+- **Bus realtime support (code ready, awaiting API key):** M86+, Bx12, Bx12+,
+  Bx9, Bx22, Bx36 from the MTA Bus Time GTFS-RT trip-updates feed
+  (`gtfsrt.prod.obanyc.com`), which unlike the subway feeds requires a free
+  developer key (`MTA_BUS_API_KEY`; register at
+  register.developer.obanyc.com). Without a key the bus routes simply don't
+  appear and `/api/live` reports `"bus_feed": "not configured"`; subway
+  behavior is unchanged. Only the six dashboard bus routes are stored, so
+  the citywide bus feed can't blow the storage budget. Route-ID spellings
+  are normalized tolerantly (agency prefixes, `Bx12-SBS` → `Bx12+`, plain
+  `Bx12` stays distinct) but still need verifying against the real feed
+  once a key exists.
 - **Dashboard** at `/` (Flask-served): live per-route active trips, predicted
   arrivals, mean headway and headway CV, prediction drift across snapshots,
   plus the sample-data reliability table — live and sample data are labeled
-  separately and never mixed.
+  separately and never mixed. Live scope: subway A, B, C, D, 4, 5, 6, N, Q
+  plus the six bus routes above (labeled "bus").
 - CSV ingestion with row-level validation and a rejection report
   (bad timestamps, missing fields, duplicate trip/stop observations)
 - SQLite storage with upserts, so re-ingesting a file is idempotent;
@@ -32,10 +44,11 @@ Working today:
 - Per-route reliability metrics (see definitions below)
 - CLI: `ingest`, `report`, `ingest-live`, `report-live`
 - Flask API: `/health`, `/api/routes`, `/api/routes/<route>`, `/api/live`
-- Unit tests (20 passing, including a synthetic protobuf fixture so tests
-  never depend on the live feed, and fake-connection tests for the Postgres
-  SQL paths); GitHub Actions workflows prepared in `.github/workflows/`
-  (`ci.yml`, `ingest.yml`), pending enablement
+- Unit tests (47 passing, including synthetic protobuf fixtures for subway
+  and bus so tests never depend on the live feeds or a bus API key, and
+  fake-connection tests for the Postgres SQL paths); GitHub Actions
+  workflows prepared in `.github/workflows/` (`ci.yml`, `ingest.yml`),
+  pending enablement
 
 An honest limitation: NYCT trip updates publish *predicted* arrival times but
 do not populate the GTFS-RT `delay` field or carry scheduled times, so live
@@ -53,6 +66,10 @@ In progress:
   demo (`DATABASE_URL` set for Production/Preview); drift/history go live
   once the scheduled ingestion workflow is enabled with its
   `DATABASE_URL` GitHub Actions secret
+- Bus routes on the live dashboard: code ready (above); needs a free MTA
+  Bus Time developer key set as `MTA_BUS_API_KEY` in Vercel env vars and
+  as a GitHub Actions secret, then route-ID spellings verified against
+  the real feed
 
 Not built yet (see Roadmap / Issues):
 
@@ -70,7 +87,8 @@ pip install -r requirements.txt
 python -m transit_pulse ingest data/sample_trips.csv --db transit.db
 python -m transit_pulse report --db transit.db
 
-# Ingest a live snapshot from all 8 MTA subway GTFS-realtime feeds (no key needed)
+# Ingest a live snapshot from all 8 MTA subway GTFS-realtime feeds (no key needed).
+# With MTA_BUS_API_KEY set, the six dashboard bus routes are ingested too.
 python -m transit_pulse ingest-live --db transit.db
 python -m transit_pulse report-live --db transit.db
 
@@ -111,11 +129,18 @@ local SQLite file (`--db` forces SQLite even when `DATABASE_URL` is set).
 4. Trigger the ingest workflow once manually (workflow_dispatch), then check
    `/api/live` on the demo: `"storage": "stored snapshots"`, and drift
    comparisons become non-zero from the second snapshot onward.
+5. For bus routes: register for a free MTA Bus Time developer key at
+   register.developer.obanyc.com, then add it as `MTA_BUS_API_KEY` in the
+   same two places (Vercel env vars + GitHub Actions secret) — never commit
+   it. Redeploy/trigger ingestion and check `/api/live`:
+   `"bus_feed": "live"` with M86+, Bx12, Bx12+, Bx9, Bx22, Bx36 in the
+   routes list. Until then it honestly reports `"bus_feed": "not configured"`.
 
 ### Retention math
 
 A full snapshot is up to ~18k rows (18,263 predicted arrivals observed
-2026-12-30). At a 30-minute interval that's ~877k rows/day. Measured
+2026-12-30). Bus ingestion stores only the six dashboard routes, so it adds
+a small fraction on top. At a 30-minute interval that's ~877k rows/day. Measured
 storage is ~128 bytes/row in SQLite including indexes; Postgres will be
 somewhat more, so budget ~150–220 bytes/row:
 
