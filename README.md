@@ -1,5 +1,7 @@
 # NYC Transit Pulse
 
+**Live demo:** https://nyc-transit-pulse-mocha.vercel.app
+
 A transit reliability analytics project: ingest trip observations, validate them,
 store them in SQLite, and compute per-route reliability metrics (on-time %,
 median and p95 delay, headway regularity, incident rate) behind a small
