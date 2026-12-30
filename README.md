@@ -10,7 +10,7 @@ metric definitions, and honest reporting of tail delays (p95), not just averages
 
 ## Status
 
-**v0.2 — live MTA GTFS-realtime ingestion, actively in progress.**
+**v0.2 — live MTA GTFS-realtime ingestion + dashboard, actively in progress.**
 
 Working today:
 
@@ -18,6 +18,10 @@ Working today:
   no API key required): `python -m transit_pulse ingest-live` stores a snapshot
   of predicted arrivals per route/trip/stop. Verified end-to-end 2026-12-29:
   5,609 predictions across 22 routes in one snapshot.
+- **Dashboard** at `/` (Flask-served): live per-route active trips, predicted
+  arrivals, mean headway and headway CV, prediction drift across snapshots,
+  plus the sample-data reliability table — live and sample data are labeled
+  separately and never mixed.
 - CSV ingestion with row-level validation and a rejection report
   (bad timestamps, missing fields, duplicate trip/stop observations)
 - SQLite storage with upserts, so re-ingesting a file is idempotent
@@ -58,9 +62,9 @@ python -m transit_pulse report --db transit.db
 python -m transit_pulse ingest-live --db transit.db
 python -m transit_pulse report-live --db transit.db
 
-# Run the API
-FLASK_APP=transit_pulse.app flask run
-curl localhost:5000/api/routes
+# Run the dashboard + API, then open http://localhost:5000
+TRANSIT_DB=transit.db FLASK_APP=transit_pulse.app flask run
+curl localhost:5000/api/live
 ```
 
 ## Input format
@@ -96,6 +100,7 @@ transit_pulse/
   metrics.py   Reliability + live regularity metrics (pure functions)
   cli.py       ingest / report / ingest-live / report-live commands
   app.py       Flask API
+  dashboard.py Dashboard page served at /
 tests/         pytest suite for ingest, metrics, store, API
 data/          Synthetic sample data for development
 ```
