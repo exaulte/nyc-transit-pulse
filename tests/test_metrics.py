@@ -3,7 +3,9 @@ from datetime import datetime, timedelta
 import pytest
 
 from transit_pulse.ingest import Observation
-from transit_pulse.metrics import percentile, summarize
+from types import SimpleNamespace
+
+from transit_pulse.metrics import percentile, summarize, summarize_live
 
 
 def obs(trip, route, delay_seconds, minute=0, incident=None):
@@ -45,3 +47,16 @@ def test_summarize_sorts_worst_route_first():
         obs("b1", "B", 1800, minute=0),
     ]
     assert [s["route"] for s in summarize(observations)] == ["B", "A"]
+
+
+def test_live_summary_scoped_to_manhattan_and_bronx_routes():
+    def pred(route):
+        return SimpleNamespace(
+            route=route, trip_id=f"{route}-1", stop_id="S1",
+            predicted_at=1_700_000_600, feed_timestamp=1_700_000_000,
+        )
+
+    routes = [s["route"] for s in summarize_live(
+        [pred(r) for r in ("1", "4", "A", "F", "SI", "G", "FS", "H")]
+    )]
+    assert routes == ["1", "4", "A", "F"]

@@ -79,12 +79,21 @@ def summarize(observations: list[Observation]) -> list[dict]:
 # about service regularity: how evenly predicted arrivals are spaced
 # (headway CV) and how much predictions drift between snapshots.
 
+# Dashboard scope: routes serving Manhattan or the Bronx. Ingestion still
+# stores every feed; this only filters what the live summary shows, so
+# Staten Island Railway (SI), the G (Brooklyn-Queens), and the Brooklyn /
+# Rockaway shuttles (FS, FX, H, SS) stay out of the table.
+DISPLAY_ROUTES = frozenset(
+    "1 2 3 4 5 6 6X 7 7X A B C D E F J L M N Q R W Z GS".split()
+)
+
 
 def summarize_live(predictions: list) -> list[dict]:
     """Per-route live summary from the latest snapshot predictions."""
     by_route: dict[str, list] = defaultdict(list)
     for pred in predictions:
-        by_route[pred.route].append(pred)
+        if pred.route in DISPLAY_ROUTES:
+            by_route[pred.route].append(pred)
 
     summaries = []
     for route, group in by_route.items():
