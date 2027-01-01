@@ -212,10 +212,13 @@ def test_api_live_reads_stored_snapshots_with_drift(tmp_path, monkeypatch):
     flask = pytest.importorskip("flask")  # noqa: F841
     from transit_pulse.app import create_app
 
+    import time
+
+    now = int(time.time())
     db_path = tmp_path / "test.db"
     seed = store.connect(db_path)
-    store.store_live(seed, [prediction(feed_timestamp=1_700_000_000, predicted_at=1_700_000_600)])
-    store.store_live(seed, [prediction(feed_timestamp=1_700_001_800, predicted_at=1_700_000_660)])
+    store.store_live(seed, [prediction(feed_timestamp=now - 1800, predicted_at=now - 1200)])
+    store.store_live(seed, [prediction(feed_timestamp=now, predicted_at=now - 1140)])
     seed.close()
 
     real_connect = store.connect
@@ -225,9 +228,69 @@ def test_api_live_reads_stored_snapshots_with_drift(tmp_path, monkeypatch):
     client = create_app(database_url="postgresql://u:p@host/db").test_client()
     payload = client.get("/api/live").json
     assert payload["storage"] == "stored snapshots"
-    assert payload["latest_feed_timestamp"] == 1_700_001_800
+    assert payload["latest_feed_timestamp"] == now
+    assert payload["stale_snapshot"] is False
     assert payload["prediction_drift"]["comparisons"] == 1
     assert payload["prediction_drift"]["mean_abs_drift_seconds"] == 60.0
+
+
+def test_api_live_stale_snapshot_falls_back_to_on_demand_fetch(tmp_path, monkeypatch):
+    pytest.importorskip("flask")
+    import time
+
+    import transit_pulse.gtfs_rt as gtfs_rt
+    from transit_pulse.app import create_app
+
+    now = int(time.time())
+    old_ts = now - 7 * 3600  # scheduled ingestion has not fired for 7 hours
+    db_path = tmp_path / "test.db"
+    seed = store.connect(db_path)
+    store.store_live(seed, [prediction(feed_timestamp=old_ts, predicted_at=old_ts + 600)])
+    seed.close()
+
+    real_connect = store.connect
+    monkeypatch.setattr(store, "connect", lambda target=None: real_connect(db_path))
+    fresh = prediction(feed_timestamp=now, predicted_at=now + 600)
+    monkeypatch.setattr(gtfs_rt, "fetch_feed", lambda name, timeout=10: b"")
+    monkeypatch.setattr(
+        gtfs_rt, "parse_feed", lambda raw, name: [fresh] if name == "ace" else []
+    )
+    monkeypatch.setattr(gtfs_rt, "bus_api_key_from_env", lambda: None)
+
+    payload = create_app(database_url="postgresql://unused").test_client().get("/api/live").json
+    assert payload["stale_snapshot"] is True
+    assert payload["stored_snapshot_age_seconds"] >= 7 * 3600 - 5
+    assert payload["latest_feed_timestamp"] == now  # fresh fetch, not the stale row
+    assert payload["storage"] == "stateless on-demand fetch"
+
+
+def test_api_live_stale_snapshot_kept_when_fetch_fails(tmp_path, monkeypatch):
+    pytest.importorskip("flask")
+    import time
+
+    import transit_pulse.gtfs_rt as gtfs_rt
+    from transit_pulse.app import create_app
+
+    now = int(time.time())
+    old_ts = now - 7 * 3600
+    db_path = tmp_path / "test.db"
+    seed = store.connect(db_path)
+    store.store_live(seed, [prediction(feed_timestamp=old_ts, predicted_at=old_ts + 600)])
+    seed.close()
+
+    real_connect = store.connect
+    monkeypatch.setattr(store, "connect", lambda target=None: real_connect(db_path))
+
+    def boom(name, timeout=10):
+        raise RuntimeError("feed down")
+
+    monkeypatch.setattr(gtfs_rt, "fetch_feed", boom)
+    monkeypatch.setattr(gtfs_rt, "bus_api_key_from_env", lambda: None)
+
+    payload = create_app(database_url="postgresql://unused").test_client().get("/api/live").json
+    assert payload["stale_snapshot"] is True
+    assert payload["latest_feed_timestamp"] == old_ts  # stale data beats no data
+    assert payload["storage"] == "stored snapshots"
 
 
 def test_cli_ingest_live_uses_database_url_and_prunes(tmp_path, monkeypatch, capsys):

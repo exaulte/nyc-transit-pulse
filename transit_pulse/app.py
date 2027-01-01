@@ -11,6 +11,7 @@ honestly as zero comparisons.
 from __future__ import annotations
 
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -22,6 +23,12 @@ from .dashboard import DASHBOARD_HTML
 # Drift compares successive snapshots; a 2-hour window covers several
 # 30-minute ingestion cycles without hauling days of rows per request.
 DRIFT_WINDOW_SECONDS = int(os.environ.get("DRIFT_WINDOW_SECONDS", 2 * 3600))
+
+# Ingestion is scheduled every 30 minutes, but GitHub Actions cron can be
+# delayed or dropped for hours. A stored snapshot older than this is stale:
+# /api/live then fetches the feeds on demand for the route table instead of
+# presenting hours-old data as live. Drift still comes from stored snapshots.
+STALE_AFTER_SECONDS = int(os.environ.get("STALE_AFTER_SECONDS", 3600))
 
 
 def create_app(
@@ -94,6 +101,8 @@ def create_app(
         drift = {"comparisons": 0, "mean_abs_drift_seconds": None,
                  "p95_abs_drift_seconds": None}
         stored = False
+        stale = False
+        snapshot_age_seconds = None
         try:
             with connect() as conn:
                 latest = store.fetch_latest_live(conn)
@@ -105,21 +114,33 @@ def create_app(
                     drift = metrics.prediction_drift(
                         store.fetch_all_live(conn, since=since)
                     )
+                    snapshot_age_seconds = int(time.time()) - max(
+                        p.feed_timestamp for p in latest
+                    )
+                    stale = snapshot_age_seconds > STALE_AFTER_SECONDS
         except Exception:
             latest = []  # storage unreachable: use the stateless fallback
-        if not latest:
-            # Stateless mode: fetch the feeds on demand instead of reading a
-            # stored snapshot. Drift needs stored snapshots, so it honestly
-            # reports zero comparisons here.
+        if not latest or stale:
+            # Stateless mode (no stored snapshot), or the stored snapshot is
+            # stale because scheduled ingestion has not fired recently:
+            # fetch the feeds on demand for the route table. Drift still
+            # comes from stored snapshots above; with none stored it
+            # honestly reports zero comparisons. If the on-demand fetch
+            # fails entirely, keep the stale stored snapshot rather than
+            # showing nothing, and report stale=True so the UI can say so.
             def _one(name: str):
                 try:
                     return parse_feed(fetch_feed(name, timeout=10), name)
                 except Exception:
                     return []
 
+            fresh: list = []
             with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
                 for predictions in pool.map(_one, FEEDS):
-                    latest.extend(predictions)
+                    fresh.extend(predictions)
+            if fresh:
+                latest = fresh
+                stored = False
         # Bus is a separate keyed feed: merge an on-demand bus snapshot when
         # no stored bus rows exist yet (stateless mode, or before the first
         # scheduled bus ingestion). Without a key it stays absent, honestly
@@ -145,6 +166,8 @@ def create_app(
                 ),
                 "routes": metrics.summarize_live(latest),
                 "prediction_drift": drift,
+                "stale_snapshot": stale,
+                "stored_snapshot_age_seconds": snapshot_age_seconds,
             }
         )
 

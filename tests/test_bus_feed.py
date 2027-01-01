@@ -125,11 +125,14 @@ def test_api_live_reports_bus_not_configured(tmp_path, monkeypatch):
     from transit_pulse.app import create_app
     from transit_pulse.gtfs_rt import LivePrediction
 
+    import time
+
     monkeypatch.delenv("MTA_BUS_API_KEY", raising=False)
+    now = int(time.time())
     db_path = tmp_path / "test.db"
     seed = store.connect(db_path)
     store.store_live(seed, [LivePrediction(
-        "ace", "A", "trip-1", "A27S", 1_700_000_600, 1_700_000_000,
+        "ace", "A", "trip-1", "A27S", now + 600, now,
     )])
     seed.close()
 
@@ -144,6 +147,9 @@ def test_api_live_merges_bus_when_key_configured(tmp_path, monkeypatch):
     from transit_pulse.app import create_app
     from transit_pulse.gtfs_rt import LivePrediction
 
+    import time
+
+    now = int(time.time())
     monkeypatch.setenv("MTA_BUS_API_KEY", "test-key")
     monkeypatch.setattr(
         gtfs_rt, "ingest_bus",
@@ -152,7 +158,7 @@ def test_api_live_merges_bus_when_key_configured(tmp_path, monkeypatch):
     db_path = tmp_path / "test.db"
     seed = store.connect(db_path)
     store.store_live(seed, [LivePrediction(
-        "ace", "A", "trip-1", "A27S", 1_700_000_600, 1_700_000_000,
+        "ace", "A", "trip-1", "A27S", now + 600, now,
     )])
     seed.close()
 

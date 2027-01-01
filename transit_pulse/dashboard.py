@@ -64,7 +64,9 @@ fetch("/api/live").then(r => r.json()).then(data => {
     body.innerHTML = '<tr><td colspan="5">No live data</td></tr>';
     return;
   }
+  const ageMin = Math.max(0, Math.round((Date.now() / 1000 - data.latest_feed_timestamp) / 60));
   meta.textContent = "Latest feed snapshot: " + new Date(data.latest_feed_timestamp * 1000).toLocaleString()
+    + ` (${ageMin} min ago${data.stale_snapshot ? " · scheduled ingestion delayed, showing on-demand fetch" : ""})`
     + (data.bus_feed === "not configured"
         ? " · Bus routes (M86+, Bx12, Bx12+, Bx9, Bx22, Bx36) awaiting an MTA Bus Time API key."
         : data.bus_feed && data.bus_feed !== "live" ? ` · Bus feed: ${data.bus_feed}.` : "");
